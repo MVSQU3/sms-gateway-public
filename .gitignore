@@ -1,0 +1,36 @@
+# Gradle / Android
+.gradle/
+.kotlin/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.iml
+.idea/
+output.txt
+
+# Secrets et signature
+.env*
+!.env.example
+*.jks
+*.keystore
+keystore.properties
+secrets/
+
+# Divers
+.DS_Store
+Thumbs.db
+node_modules/
+
+# Backend
+backend/dist/
+
+# Réglages d'éditeur locaux
+.vscode/
+
+# SDK Node
+sdk/node/dist/
+sdk/node/*.tgz

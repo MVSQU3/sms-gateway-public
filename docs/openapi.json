@@ -1,0 +1,202 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SMS Gateway — API REST (M1)",
+    "version": "1.0.0",
+    "description": "Enregistre et consulte des demandes d'envoi de SMS. Le backend n'envoie jamais de SMS lui-même : l'agent Android connecté en WebSocket exécute la tâche et remonte le résultat ; sans agent connecté, le statut reste PENDING. SENT ne prouve pas la réception, seul DELIVERED la prouve. Le texte du message n'est jamais renvoyé ni journalisé."
+  },
+  "servers": [
+    { "url": "http://127.0.0.1:3000", "description": "Local" },
+    { "url": "https://sms.example.com", "description": "Production (VPS Coolify, ADR 0017)" }
+  ],
+  "security": [{ "bearerAuth": [] }, { "apiKeyHeader": [] }],
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Santé du service",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Service en marche",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["status"], "properties": { "status": { "const": "ok" } } } } }
+          }
+        }
+      }
+    },
+    "/api/v1/messages": {
+      "post": {
+        "summary": "Enregistrer une demande d'envoi",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "1 à 255 caractères. Même clé rejouée : même messageId, une seule ligne. Même clé avec un autre destinataire : 409.",
+            "schema": { "type": "string", "minLength": 1, "maxLength": 255 }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["to", "message"],
+                "properties": {
+                  "to": { "type": "string", "pattern": "^\\+[0-9]{8,15}$", "description": "Numéro E.164 strict" },
+                  "message": { "type": "string", "minLength": 1, "maxLength": 1600, "description": "Texte non vide, 1600 caractères au plus (unités UTF-16 : un émoji en vaut 2), plafond de l'agent Android (environ 10 segments). Au-delà : 400, rien n'est enregistré." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Demande enregistrée (ou rejouée)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["messageId", "status"],
+                  "properties": { "messageId": { "type": "string", "format": "uuid" }, "status": { "const": "PENDING" } }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "409": {
+            "description": "Clé d'idempotence déjà utilisée pour un autre destinataire",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": {
+            "description": "Limite de débit dépassée ou trop d'échecs d'authentification (corps Error), ou limite quotidienne atteinte (code DAILY_LIMIT, aucune demande créée, RG-12) : réessayer après minuit dans le fuseau DAILY_LIMIT_TZ",
+            "headers": { "Retry-After": { "description": "Secondes avant nouvelle tentative (jusqu'à minuit local pour DAILY_LIMIT)", "schema": { "type": "integer" } } },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error"],
+                  "properties": { "error": { "type": "string" }, "code": { "const": "DAILY_LIMIT" } }
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "summary": "Historique paginé",
+        "description": "Messages de la clé API authentifiée, du plus récent au plus ancien.",
+        "parameters": [
+          { "name": "limit", "in": "query", "schema": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 } },
+          { "name": "offset", "in": "query", "schema": { "type": "integer", "minimum": 0, "default": 0 } },
+          { "name": "status", "in": "query", "schema": { "$ref": "#/components/schemas/Status" } },
+          { "name": "from", "in": "query", "description": "Date ISO 8601, incluse. Sans fuseau : UTC.", "schema": { "type": "string" } },
+          { "name": "to", "in": "query", "description": "Date ISO 8601, exclue. Doit suivre from.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page d'historique",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["items", "limit", "offset"],
+                  "properties": {
+                    "items": { "type": "array", "items": { "$ref": "#/components/schemas/Message" } },
+                    "limit": { "type": "integer" },
+                    "offset": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/api/v1/messages/{id}": {
+      "get": {
+        "summary": "État d'une demande",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string", "format": "uuid" } }],
+        "responses": {
+          "200": { "description": "État de la demande", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Message" } } } },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "404": {
+            "description": "Inconnue, ou appartenant à une autre clé API",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    },
+    "/api/v1/gateway/status": {
+      "get": {
+        "summary": "État de la passerelle",
+        "description": "connected : le WebSocket de l'agent est ouvert, son token n'est pas révoqué et son dernier heartbeat date de moins de 3 × AGENT_HEARTBEAT_MS (90 s par défaut). lastHeartbeat : le plus récent enregistré, tous agents confondus, null si aucun.",
+        "responses": {
+          "200": {
+            "description": "État courant",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["connected", "lastHeartbeat", "dailySent", "dailyLimit"],
+                  "properties": {
+                    "connected": { "type": "boolean" },
+                    "lastHeartbeat": { "type": ["string", "null"], "format": "date-time" },
+                    "dailySent": { "type": "integer", "minimum": 0, "description": "Demandes acceptées depuis minuit local (DAILY_LIMIT_TZ), tous statuts sauf FAILED/EXPIRED, toutes clés confondues" },
+                    "dailyLimit": { "type": "integer", "minimum": 1 }
+                  }
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "429": { "$ref": "#/components/responses/TooManyRequests" }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": { "type": "http", "scheme": "bearer", "description": "Authorization: Bearer smsgw_…" },
+      "apiKeyHeader": { "type": "apiKey", "in": "header", "name": "X-API-Key" }
+    },
+    "schemas": {
+      "Error": { "type": "object", "required": ["error"], "properties": { "error": { "type": "string" } } },
+      "Status": { "type": "string", "enum": ["PENDING", "PROCESSING", "SENT", "DELIVERED", "FAILED", "UNKNOWN"], "description": "UNKNOWN : aucun résultat reçu dans le délai (UNKNOWN_AFTER_MS) ; le SMS a pu partir. Jamais retransmis ; un résultat tardif (SENT, DELIVERED, FAILED) remplace ce statut." },
+      "Message": {
+        "type": "object",
+        "description": "Ne contient jamais le texte du message.",
+        "required": ["messageId", "to", "status", "failureReason", "createdAt", "updatedAt", "sentAt", "deliveredAt"],
+        "properties": {
+          "messageId": { "type": "string", "format": "uuid" },
+          "to": { "type": "string" },
+          "status": { "$ref": "#/components/schemas/Status" },
+          "failureReason": { "type": ["string", "null"] },
+          "createdAt": { "type": "string", "format": "date-time" },
+          "updatedAt": { "type": "string", "format": "date-time" },
+          "sentAt": { "type": ["string", "null"], "format": "date-time" },
+          "deliveredAt": { "type": ["string", "null"], "format": "date-time" }
+        }
+      }
+    },
+    "responses": {
+      "BadRequest": { "description": "Paramètre, en-tête ou corps invalide (rien en base)", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "Unauthorized": {
+        "description": "Clé API absente, inconnue ou révoquée",
+        "headers": { "WWW-Authenticate": { "schema": { "type": "string" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "TooManyRequests": {
+        "description": "Limite de débit dépassée pour cette clé API, ou trop d'échecs d'authentification depuis cette adresse (AUTH_FAILURE_MAX)",
+        "headers": { "Retry-After": { "description": "Secondes avant nouvelle tentative", "schema": { "type": "integer" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      }
+    }
+  }
+}

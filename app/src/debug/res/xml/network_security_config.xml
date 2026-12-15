@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Build debug uniquement (ADR 0010) : trafic en clair limité au backend de développement. -->
+<network-security-config>
+    <domain-config cleartextTrafficPermitted="true">
+        <!-- `adb reverse` -->
+        <domain includeSubdomains="false">localhost</domain>
+        <!-- IP de votre PC de développement sur le réseau local : à remplacer par la vôtre (exemple neutre). -->
+        <domain includeSubdomains="false">192.168.1.10</domain>
+    </domain-config>
+</network-security-config>
